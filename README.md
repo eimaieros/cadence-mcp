@@ -1,7 +1,7 @@
 # cadence-mcp
 
 [![CI](https://github.com/eimaieros/cadence-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/eimaieros/cadence-mcp/actions/workflows/ci.yml)
-![71 tests](https://img.shields.io/badge/tests-71-brightgreen)
+![73 tests](https://img.shields.io/badge/tests-73-brightgreen)
 ![Node 22+](https://img.shields.io/badge/node-22%2B-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -105,6 +105,14 @@ decide when to ask.
 Finishing an interview that is already scored asks nothing: cadence returns the
 stored scorecard, nothing is charged and nothing irreversible is left to do.
 
+The server speaks both protocol eras. On 2026-07-28, which is stateless, the
+server cannot call the client mid-request, so the first call returns an input
+request with the question, and the client retries with the answer. The state
+that travels with that round trip is signed and names the interview it is
+about, so a yes given to delete one interview cannot be replayed to delete
+another. Older clients get the same handler: the SDK sends them the dialog the
+way it always did. One code path, tested both ways.
+
 ### Refresh tokens rotate, so refreshing is single-flight
 
 cadence issues a new refresh token on every refresh and the old one stops
@@ -178,8 +186,9 @@ once.
 
 ## Tests
 
-71 tests, no network: the tools run through the real MCP protocol (the SDK's
-client, over a linked in-memory transport) against a fake cadence on a local
+73 tests, no network: the tools run through the real MCP protocol (the SDK's
+client, over a linked in-memory transport, and over a stateless HTTP handler
+for the 2026-07-28 era) against a fake cadence on a local
 socket that implements the parts of the contract a client depends on —
 status codes, FastAPI's error bodies, refresh-token rotation, `Retry-After`,
 and an SSE stream that can be told to arrive one character at a time, with CRLF,

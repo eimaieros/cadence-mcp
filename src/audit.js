@@ -23,7 +23,7 @@ import { dirname } from "node:path";
  * @typedef {object} AuditEntry
  * @property {string} tool
  * @property {string} request_id
- * @property {"ok" | "error" | "declined"} outcome
+ * @property {"ok" | "error" | "declined" | "asked"} outcome  "asked": the call returned an input request, and the answer comes back on a retry
  * @property {Record<string, unknown>} args
  * @property {number} duration_ms
  * @property {number} [status]   HTTP status from cadence, when there was one

@@ -15,10 +15,30 @@
  * and the README is explicit about what that does and does not prove.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { CLIENT_CAPABILITIES_META_KEY, inputRequired, inputResponse } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { redact } from "./audit.js";
 import { CadenceError } from "./client.js";
+
+/** @type {{ type: "object", properties: { confirm: { type: "boolean", title: string, description: string } }, required: string[] }} */
+const CONFIRM_SCHEMA = {
+  type: "object",
+  properties: { confirm: { type: "boolean", title: "Go ahead", description: "Tick to confirm." } },
+  required: ["confirm"],
+};
+
+/** @param {string} s */
+const digest = (s) => createHash("sha256").update(s).digest("base64url");
+
+/** Thrown to hand the client an input request instead of a result. */
+class NeedsInput extends Error {
+  /** @param {any} result */
+  constructor(result) {
+    super("input required");
+    this.result = result;
+  }
+}
 
 const sessionId = z.uuid().describe("The interview's ID, as returned by start_interview or list_interviews.");
 
@@ -34,9 +54,9 @@ class Declined extends Error {}
 
 /**
  * @param {McpServer} server
- * @param {{ client: CadenceClient, audit: AuditLog, newRequestId?: () => string }} deps
+ * @param {{ client: CadenceClient, audit: AuditLog, stateCodec: import("@modelcontextprotocol/server").RequestStateCodec<{ bind: string }>, newRequestId?: () => string }} deps
  */
-export function registerTools(server, { client, audit, newRequestId = randomUUID }) {
+export function registerTools(server, { client, audit, stateCodec, newRequestId = randomUUID }) {
   /**
    * Run one tool call: give it a request ID, record it, and turn failures into
    * a result the model can read instead of an exception it cannot.
@@ -55,6 +75,10 @@ export function registerTools(server, { client, audit, newRequestId = randomUUID
       await audit.record({ tool, request_id, outcome: "ok", args: redact(args), duration_ms: took() });
       return { content: [{ type: "text", text }] };
     } catch (err) {
+      if (err instanceof NeedsInput) {
+        await audit.record({ tool, request_id, outcome: "asked", args: redact(args), duration_ms: took() });
+        return err.result;
+      }
       if (err instanceof Declined) {
         await audit.record({ tool, request_id, outcome: "declined", args: redact(args), duration_ms: took(), detail: err.message });
         return { content: [{ type: "text", text: err.message }] };
@@ -73,24 +97,33 @@ export function registerTools(server, { client, audit, newRequestId = randomUUID
    * Ask a person, not the model. Returns normally on an explicit yes and throws
    * Declined on anything else — a decline, a cancel, a closed dialog.
    *
+   * Written once in the 2026-07-28 style: the first round returns an input
+   * request instead of calling the client, and the retry carries the answer.
+   * The SDK drives the same handler for 2025-era clients by sending them the
+   * elicitation itself, so there is one path, not two. The state that rides
+   * along is signed and names the request it was asked for, so a yes given to
+   * delete one interview cannot be replayed on another.
+   *
+   * @param {any} ctx  the handler context
+   * @param {string} bind  what the confirmation is for, e.g. "delete_interview:<id>"
    * @param {string} message
    * @param {boolean | undefined} confirmArg
    * @param {string} retryHint  what the model should do to proceed without elicitation
    */
-  async function confirm(message, confirmArg, retryHint) {
-    const canAsk = Boolean(server.server.getClientCapabilities()?.elicitation);
-    if (canAsk) {
-      const answer = await server.server.elicitInput({
-        message,
-        requestedSchema: {
-          type: "object",
-          properties: {
-            confirm: { type: "boolean", title: "Go ahead", description: "Tick to confirm." },
-          },
-          required: ["confirm"],
-        },
-      });
-      if (answer.action === "accept" && answer.content?.confirm === true) return;
+  async function confirm(ctx, bind, message, confirmArg, retryHint) {
+    if (clientCanElicit(ctx)) {
+      const answer = inputResponse(ctx?.mcpReq?.inputResponses, "confirm");
+      if (answer.kind === "missing") {
+        throw new NeedsInput(inputRequired({
+          inputRequests: { confirm: inputRequired.elicit({ message, requestedSchema: CONFIRM_SCHEMA }) },
+          requestState: await stateCodec.mint({ bind: digest(bind) }),
+        }));
+      }
+      const state = ctx.mcpReq.requestState?.();
+      if (!state || state.bind !== digest(bind)) {
+        throw new Declined("Not done: that confirmation was given for a different request.");
+      }
+      if (answer.kind === "elicit" && answer.action === "accept" && answer.content?.confirm === true) return;
       throw new Declined("Not done: the user did not confirm.");
     }
     // No way to reach the person from here. Refuse, and hand the decision back
@@ -99,6 +132,16 @@ export function registerTools(server, { client, audit, newRequestId = randomUUID
     if (confirmArg !== true) {
       throw new Declined(`${message}\n\nNothing has been done yet. ${retryHint}`);
     }
+  }
+
+  /**
+   * Whether this client can show the user a dialog, in either protocol era.
+   * @param {any} ctx
+   */
+  function clientCanElicit(ctx) {
+    const perRequest = ctx?.mcpReq?.envelope?.[CLIENT_CAPABILITIES_META_KEY];
+    if (perRequest) return Boolean(perRequest.elicitation);
+    return Boolean(server.server.getClientCapabilities()?.elicitation);
   }
 
   server.registerTool(
@@ -252,7 +295,7 @@ export function registerTools(server, { client, audit, newRequestId = randomUUID
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    (args) =>
+    (args, ctx) =>
       run("finish_interview", args, async (rid) => {
         const s = await client.getSession(args.session_id, { requestId: rid });
         // Finishing a finished interview just returns its scorecard: no cost,
@@ -260,6 +303,8 @@ export function registerTools(server, { client, audit, newRequestId = randomUUID
         if (s.status !== "completed" || !s.scorecard) {
           const c = await client.getCost(args.session_id, { requestId: rid });
           await confirm(
+            ctx,
+            `finish_interview:${args.session_id}`,
             `Finish the "${s.role_title}" interview and have it scored? This closes it for good, and scoring is charged to its budget ($${money(c.spent_usd)} of $${money(c.ceiling_usd)} used so far).`,
             args.confirm,
             "Ask the user, and only if they agree call finish_interview again with confirm: true.",
@@ -284,10 +329,12 @@ export function registerTools(server, { client, audit, newRequestId = randomUUID
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
-    (args) =>
+    (args, ctx) =>
       run("delete_interview", args, async (rid) => {
         const s = await client.getSession(args.session_id, { requestId: rid });
         await confirm(
+          ctx,
+          `delete_interview:${args.session_id}`,
           `Permanently delete the "${s.role_title}" interview (${s.turns.length} turns${s.scorecard ? " and its scorecard" : ""})? This cannot be undone.`,
           args.confirm,
           "Ask the user, and only if they agree call delete_interview again with confirm: true.",

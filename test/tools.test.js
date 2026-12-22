@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
-import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { Client, InMemoryTransport, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { createMcpHandler } from "@modelcontextprotocol/server";
 import { AuditLog } from "../src/audit.js";
 import { CadenceClient } from "../src/client.js";
 import { INSTRUCTIONS, createServer } from "../src/server.js";
@@ -55,6 +56,33 @@ async function connect(o = {}) {
     return { text: r.content.map((/** @type {any} */ c) => c.text).join("\n"), isError: Boolean(r.isError) };
   };
   return { mcp, call, audit: /** @type {any[]} */ (audit.entries), asked };
+}
+
+/**
+ * The same server on the 2026-07-28 protocol, which in-memory transports do
+ * not speak: a stateless HTTP handler, with fetch pointed straight at it.
+ * @param {"accept" | "decline"} mode
+ */
+async function connect2026(mode) {
+  const audit = new AuditLog(null);
+  const handler = createMcpHandler(() => createServer({ client: new CadenceClient({ baseUrl: api.url, ...ACCOUNT }), audit }));
+  const mcp = new Client({ name: "test", version: "0" }, { capabilities: { elicitation: {} }, versionNegotiation: { mode: "auto" } });
+  /** @type {string[]} */
+  const asked = [];
+  mcp.setRequestHandler("elicitation/create", async (req) => {
+    asked.push(String(req.params.message));
+    return mode === "accept" ? { action: "accept", content: { confirm: true } } : { action: mode };
+  });
+  const transport = new StreamableHTTPClientTransport(new URL("http://cadence-mcp.test/mcp"), {
+    fetch: (url, init) => handler.fetch(new Request(url, init)),
+  });
+  await mcp.connect(transport);
+  /** @param {string} name @param {Record<string, unknown>} [args] */
+  const call = async (name, args = {}) => {
+    const r = /** @type {any} */ (await mcp.callTool({ name, arguments: args }));
+    return { text: r.content.map((/** @type {any} */ c) => c.text).join("\n"), isError: Boolean(r.isError) };
+  };
+  return { mcp, call, asked, audit: /** @type {any[]} */ (audit.entries) };
 }
 
 /** Start an interview and answer one question; return its ID. @param {Awaited<ReturnType<typeof connect>>["call"]} call */
@@ -307,5 +335,30 @@ describe("the audit trail", () => {
     const entry = audit.find((e) => e.tool === "submit_answer");
     assert.equal(entry.args.answer, undefined);
     assert.equal(entry.args.answer_chars, "We rolled back first, then added a canary stage.".length);
+  });
+});
+
+describe("on the 2026-07-28 protocol", () => {
+  it("asks inside the request, and acts on the yes that comes back", async () => {
+    const { mcp, call, asked, audit } = await connect2026("accept");
+    assert.equal(mcp.getProtocolEra(), "modern");
+    const id = await interviewWithOneAnswer(call);
+    const done = await call("delete_interview", { session_id: id });
+    assert.match(done.text, /^Deleted/);
+    assert.equal(asked.length, 1);
+    assert.match(asked[0], /Permanently delete/);
+    assert.ok(audit.some((e) => e.tool === "delete_interview" && e.outcome === "asked"));
+    await mcp.close();
+  });
+
+  it("does nothing on a decline", async () => {
+    const { mcp, call, asked } = await connect2026("decline");
+    const id = await interviewWithOneAnswer(call);
+    const r = await call("delete_interview", { session_id: id });
+    assert.match(r.text, /did not confirm/);
+    assert.equal(asked.length, 1);
+    const still = await call("get_interview", { session_id: id });
+    assert.equal(still.isError, false);
+    await mcp.close();
   });
 });

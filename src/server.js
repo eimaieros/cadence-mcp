@@ -10,8 +10,9 @@
 
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
-import { McpServer } from "@modelcontextprotocol/server";
+import { randomBytes } from "node:crypto";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import { McpServer, createRequestStateCodec } from "@modelcontextprotocol/server";
 import { AuditLog } from "./audit.js";
 import { CadenceClient } from "./client.js";
 import { ConfigError, loadConfig } from "./config.js";
@@ -30,12 +31,23 @@ export const INSTRUCTIONS = [
   "Submit the user's own answer; never answer a question on the user's behalf or improve the answer before submitting it.",
 ].join(" ");
 
+const STATE_KEY = randomBytes(32);
+
 /**
  * @param {{ client: import("./client.js").CadenceClient, audit: AuditLog, newRequestId?: () => string }} deps
  */
 export function createServer(deps) {
-  const server = new McpServer({ name: "cadence", version: VERSION }, { instructions: INSTRUCTIONS });
-  registerTools(server, deps);
+  // Signs the state that travels with a confirmation request, so the retry
+  // carrying the user's answer is checked against what they were asked. The
+  // key belongs to the process, not the instance: the stateless protocol may
+  // build a fresh server for the retry, and it must still recognise the state.
+  /** @type {import("@modelcontextprotocol/server").RequestStateCodec<{ bind: string }>} */
+  const stateCodec = createRequestStateCodec({ key: STATE_KEY, ttlSeconds: 900 });
+  const server = new McpServer(
+    { name: "cadence", version: VERSION },
+    { instructions: INSTRUCTIONS, requestState: { verify: stateCodec.verify } },
+  );
+  registerTools(server, { ...deps, stateCodec });
   return server;
 }
 
@@ -52,8 +64,10 @@ async function main() {
   }
 
   const client = new CadenceClient({ baseUrl: config.apiUrl, email: config.email, password: config.password });
-  const server = createServer({ client, audit: new AuditLog(config.auditLog) });
-  await server.connect(new StdioServerTransport());
+  const audit = new AuditLog(config.auditLog);
+  // serveStdio works out the protocol era from the opening exchange: 2026-07-28
+  // clients get the stateless protocol, 2025-era clients what they had before.
+  serveStdio(() => createServer({ client, audit }));
   process.stderr.write(`cadence-mcp ${VERSION}: connected to ${config.apiUrl}\n`);
 }
 
