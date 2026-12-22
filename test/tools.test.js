@@ -3,9 +3,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { AuditLog } from "../src/audit.js";
 import { CadenceClient } from "../src/client.js";
 import { INSTRUCTIONS, createServer } from "../src/server.js";
@@ -43,7 +41,7 @@ async function connect(o = {}) {
   /** @type {string[]} */
   const asked = [];
   if (mode) {
-    mcp.setRequestHandler(ElicitRequestSchema, async (req) => {
+    mcp.setRequestHandler('elicitation/create', async (req) => {
       asked.push(String(req.params.message));
       return mode === "accept" ? { action: "accept", content: { confirm: true } } : { action: mode };
     });

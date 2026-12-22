@@ -18,9 +18,8 @@
  */
 
 import { fileURLToPath } from "node:url";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
 
 const server = fileURLToPath(new URL("../src/server.js", import.meta.url));
 const pass = ["CADENCE_API_URL", "CADENCE_EMAIL", "CADENCE_PASSWORD", "CADENCE_MCP_AUDIT_LOG", "PATH", "HOME", "USERPROFILE"];
@@ -31,7 +30,7 @@ for (const k of pass) if (process.env[k]) env[k] = /** @type {string} */ (proces
 const client = new Client({ name: "cadence-mcp-e2e", version: "0" }, { capabilities: { elicitation: {} } });
 /** @type {string[]} */
 const asked = [];
-client.setRequestHandler(ElicitRequestSchema, async (req) => {
+client.setRequestHandler('elicitation/create', async (req) => {
   asked.push(String(req.params.message));
   return { action: "accept", content: { confirm: true } };
 });

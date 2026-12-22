@@ -10,8 +10,8 @@
 
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import { McpServer } from "@modelcontextprotocol/server";
 import { AuditLog } from "./audit.js";
 import { CadenceClient } from "./client.js";
 import { ConfigError, loadConfig } from "./config.js";

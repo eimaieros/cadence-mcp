@@ -23,7 +23,7 @@ import { CadenceError } from "./client.js";
 const sessionId = z.uuid().describe("The interview's ID, as returned by start_interview or list_interviews.");
 
 /**
- * @typedef {import("@modelcontextprotocol/sdk/server/mcp.js").McpServer} McpServer
+ * @typedef {import("@modelcontextprotocol/server").McpServer} McpServer
  * @typedef {import("./client.js").CadenceClient} CadenceClient
  * @typedef {import("./audit.js").AuditLog} AuditLog
  * @typedef {{ content: { type: "text", text: string }[], isError?: boolean }} ToolResult
