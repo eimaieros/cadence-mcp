@@ -1,21 +1,15 @@
 // @ts-check
 /**
- * The tools an assistant gets, and the rules they follow.
+ * The tools an assistant gets.
  *
- * Most of them are thin: list, start, ask, answer, read. Two are not, because
- * they do things a person should decide:
- *
- *   finish_interview  closes the session for good and spends model budget on
- *                     scoring it;
- *   delete_interview  removes the session and its scorecard, permanently.
- *
- * Before either runs, a human is asked. Where the client supports MCP
- * elicitation, the server asks directly and only a person can answer. Where it
- * does not, the tool refuses until it is called again with `confirm: true`,
- * and the README is explicit about what that does and does not prove.
+ * Two of them do what can't be undone: finish_interview closes an interview and
+ * pays for the scoring, and delete_interview deletes it. For those the server
+ * asks the person, in a dialog the model can't answer. If the client has no
+ * dialogs, the tool refuses until it is called again with `confirm: true`.
  */
 
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { CLIENT_CAPABILITIES_META_KEY, inputRequired, inputResponse } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { redact } from "./audit.js";
@@ -27,6 +21,14 @@ const CONFIRM_SCHEMA = {
   properties: { confirm: { type: "boolean", title: "Go ahead", description: "Tick to confirm." } },
   required: ["confirm"],
 };
+
+/** The page a client can show in the chat for a scorecard (MCP Apps). */
+export const SCORECARD_URI = "ui://cadence/scorecard.html";
+const SCORECARD_MIME = "text/html;profile=mcp-app";
+const SCORECARD_HTML = readFileSync(new URL("./scorecard.html", import.meta.url), "utf8");
+
+/** As much as cadence takes. */
+const JOB_DESCRIPTION_MAX_CHARS = 12_000;
 
 /** @param {string} s */
 const digest = (s) => createHash("sha256").update(s).digest("base64url");
@@ -46,10 +48,10 @@ const sessionId = z.uuid().describe("The interview's ID, as returned by start_in
  * @typedef {import("@modelcontextprotocol/server").McpServer} McpServer
  * @typedef {import("./client.js").CadenceClient} CadenceClient
  * @typedef {import("./audit.js").AuditLog} AuditLog
- * @typedef {{ content: { type: "text", text: string }[], isError?: boolean }} ToolResult
+ * @typedef {{ content: { type: "text", text: string }[], structuredContent?: Record<string, unknown>, isError?: boolean }} ToolResult
  */
 
-/** Thrown inside a tool when the person said no. Not an error — a decision. */
+/** Thrown inside a tool when the person said no. */
 class Declined extends Error {}
 
 /**
@@ -58,12 +60,12 @@ class Declined extends Error {}
  */
 export function registerTools(server, { client, audit, stateCodec, newRequestId = randomUUID }) {
   /**
-   * Run one tool call: give it a request ID, record it, and turn failures into
-   * a result the model can read instead of an exception it cannot.
+   * Run one tool call: give it a request ID, record it, and turn a failure into
+   * a result the model can read.
    *
    * @param {string} tool
    * @param {Record<string, unknown>} args
-   * @param {(requestId: string) => Promise<string>} fn
+   * @param {(requestId: string) => Promise<string | { text: string, data: Record<string, unknown> }>} fn
    * @returns {Promise<ToolResult>}
    */
   async function run(tool, args, fn) {
@@ -71,9 +73,10 @@ export function registerTools(server, { client, audit, stateCodec, newRequestId 
     const started = performance.now();
     const took = () => Math.round(performance.now() - started);
     try {
-      const text = await fn(request_id);
+      const said = await fn(request_id);
       await audit.record({ tool, request_id, outcome: "ok", args: redact(args), duration_ms: took() });
-      return { content: [{ type: "text", text }] };
+      if (typeof said === "string") return { content: [{ type: "text", text: said }] };
+      return { content: [{ type: "text", text: said.text }], structuredContent: said.data };
     } catch (err) {
       if (err instanceof NeedsInput) {
         await audit.record({ tool, request_id, outcome: "asked", args: redact(args), duration_ms: took() });
@@ -94,18 +97,16 @@ export function registerTools(server, { client, audit, stateCodec, newRequestId 
   }
 
   /**
-   * Ask a person, not the model. Returns normally on an explicit yes and throws
-   * Declined on anything else — a decline, a cancel, a closed dialog.
+   * Ask the person. Returns on a yes, and throws Declined on anything else.
    *
-   * Written once in the 2026-07-28 style: the first round returns an input
-   * request instead of calling the client, and the retry carries the answer.
-   * The SDK drives the same handler for 2025-era clients by sending them the
-   * elicitation itself, so there is one path, not two. The state that rides
-   * along is signed and names the request it was asked for, so a yes given to
-   * delete one interview cannot be replayed on another.
+   * In the 2026-07-28 protocol a server can't call the client in the middle of a
+   * request: the first call returns the question, and the client calls again with
+   * the answer. The state that travels with it is signed and says what was asked,
+   * so a yes to deleting one interview is no good for another. For older clients
+   * the SDK runs this same handler and shows the dialog itself.
    *
    * @param {any} ctx  the handler context
-   * @param {string} bind  what the confirmation is for, e.g. "delete_interview:<id>"
+   * @param {string} bind  what the yes is for, e.g. "delete_interview:<id>"
    * @param {string} message
    * @param {boolean | undefined} confirmArg
    * @param {string} retryHint  what the model should do to proceed without elicitation
@@ -126,9 +127,8 @@ export function registerTools(server, { client, audit, stateCodec, newRequestId 
       if (answer.kind === "elicit" && answer.action === "accept" && answer.content?.confirm === true) return;
       throw new Declined("Not done: the user did not confirm.");
     }
-    // No way to reach the person from here. Refuse, and hand the decision back
-    // to the client, whose own tool-approval prompt is then what stands between
-    // the model and the action.
+    // There is no way to reach the person from here. What stands between the
+    // model and the action is then the client's own approval of tool calls.
     if (confirmArg !== true) {
       throw new Declined(`${message}\n\nNothing has been done yet. ${retryHint}`);
     }
@@ -174,13 +174,23 @@ export function registerTools(server, { client, audit, stateCodec, newRequestId 
           .max(6)
           .default([])
           .describe("Up to six topics to emphasise, e.g. ['PostgreSQL', 'API design']."),
+        job_description: z
+          .string()
+          .max(JOB_DESCRIPTION_MAX_CHARS)
+          .optional()
+          .describe("The text of a job ad, if the user is preparing for one. The interviewer searches it for what the job asks for."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
     (args) =>
       run("start_interview", args, async (rid) => {
         const s = await client.createSession(
-          { role_title: args.role_title, seniority: args.seniority, focus_areas: args.focus_areas },
+          {
+            role_title: args.role_title,
+            seniority: args.seniority,
+            focus_areas: args.focus_areas,
+            ...(args.job_description?.trim() ? { job_description: args.job_description } : {}),
+          },
           { requestId: rid },
         );
         return `Started interview ${s.id} — ${s.role_title} (${s.seniority}). Call ask_next_question with this ID for the first question.`;
@@ -285,7 +295,7 @@ export function registerTools(server, { client, audit, stateCodec, newRequestId 
     {
       title: "Finish and score an interview",
       description:
-        "Close the interview and have it scored. Irreversible — no more questions afterwards — and the scoring call is charged to the interview's budget, so the user is asked first.",
+        "Close the interview and have it scored. Irreversible — no more questions afterwards — and the scoring call is charged to the interview's budget, so the user is asked first. On an interview that is already scored it shows the scorecard again, free.",
       inputSchema: {
         session_id: sessionId,
         confirm: z
@@ -294,12 +304,13 @@ export function registerTools(server, { client, audit, stateCodec, newRequestId 
           .describe("Only for clients without elicitation: set true after the user has explicitly agreed."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      // Clients from before January 2026 look for the second one.
+      _meta: { ui: { resourceUri: SCORECARD_URI }, "ui/resourceUri": SCORECARD_URI },
     },
     (args, ctx) =>
       run("finish_interview", args, async (rid) => {
         const s = await client.getSession(args.session_id, { requestId: rid });
-        // Finishing a finished interview just returns its scorecard: no cost,
-        // nothing irreversible left to do, nothing to ask about.
+        // Once it is scored this only reads the scorecard: nothing to ask.
         if (s.status !== "completed" || !s.scorecard) {
           const c = await client.getCost(args.session_id, { requestId: rid });
           await confirm(
@@ -311,8 +322,26 @@ export function registerTools(server, { client, audit, stateCodec, newRequestId 
           );
         }
         const card = await client.completeSession(args.session_id, { requestId: rid });
-        return scorecardText(card);
+        return {
+          text: scorecardText(card),
+          data: { interview: { id: s.id, role_title: s.role_title, seniority: s.seniority }, scorecard: card },
+        };
       }),
+  );
+
+  server.registerResource(
+    "scorecard",
+    SCORECARD_URI,
+    { title: "Scorecard", description: "Shows the result of finish_interview.", mimeType: SCORECARD_MIME },
+    async (uri) => ({
+      contents: [{
+        uri: uri.href,
+        mimeType: SCORECARD_MIME,
+        text: SCORECARD_HTML,
+        // No `csp`: it asks for nothing from the network.
+        _meta: { ui: { prefersBorder: true, availableDisplayModes: ["inline"] } },
+      }],
+    }),
   );
 
   server.registerTool(
@@ -359,11 +388,7 @@ function scorecardText(card) {
   return lines.join("\n");
 }
 
-/**
- * Longest a recorded argument or result may run in a reply. A follow-up topic
- * is model-written text that came from reading the candidate's answer, so a
- * long one is cut — and says by how much — rather than passed on whole.
- */
+/** A topic is text a model wrote after reading an answer, so it can be long. */
 const MAX_RECORD_CHARS = 300;
 
 /** @param {unknown} value */
@@ -389,8 +414,7 @@ function money(n) {
 }
 
 /**
- * The error as the model should read it: what cadence said, what to do next,
- * and the request ID for anyone who has to look it up in the server logs.
+ * What cadence said, what to do next, and the ID to find it in the logs.
  *
  * @param {unknown} err
  * @param {string} requestId

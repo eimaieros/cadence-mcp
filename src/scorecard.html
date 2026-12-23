@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>cadence scorecard</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --ink: var(--color-text-primary, light-dark(#16181c, #f0eee8));
+    --quiet: var(--color-text-secondary, light-dark(#5d6266, #a4a9ae));
+    --line: var(--color-border-primary, light-dark(#d5d2c9, #3a3f47));
+    --bar: light-dark(#1e4d8c, #8db4e8);
+    font: 15px/1.5 var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+    color: var(--ink);
+    background: transparent;
+  }
+  body { margin: 0; padding: 20px; }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+  h1 { font-size: 17px; line-height: 1.3; margin: 0; }
+  header p { margin: 2px 0 0; color: var(--quiet); font-size: 13px; }
+  .overall { font-size: 40px; line-height: .95; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .overall small { font-size: 14px; font-weight: 400; color: var(--quiet); }
+  .summary { margin: 14px 0 0; }
+  dl { margin: 18px 0 0; border-top: 1px solid var(--line); }
+  dl > div { padding: 10px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto; gap: 2px 16px; }
+  dt { font-weight: 600; }
+  dd { margin: 0; }
+  .bars { display: inline-flex; gap: 3px; align-self: center; }
+  .bars i { width: 14px; height: 8px; border-radius: 2px; box-shadow: inset 0 0 0 1px var(--bar); }
+  .bars i.on { background: var(--bar); }
+  .note { grid-column: 1 / -1; color: var(--quiet); font-size: 14px; }
+  .lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0 28px; }
+  h2 { font-size: 14px; margin: 18px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 4px 0; font-size: 14px; }
+  button {
+    margin-top: 18px; padding: 9px 14px; font: inherit; font-weight: 600; cursor: pointer;
+    color: var(--ink); background: transparent; border: 1px solid var(--quiet); border-radius: 8px;
+  }
+  button:hover { border-color: var(--ink); }
+  button:disabled { cursor: default; opacity: .6; }
+  :focus-visible { outline: 2px solid var(--bar); outline-offset: 2px; }
+</style>
+<main id="card" aria-live="polite"></main>
+<script>
+  // The view side of MCP Apps (spec 2026-01-26): JSON-RPC over postMessage with
+  // whatever is showing this page. Everything that is shown goes in as text.
+  const PROTOCOL = "2026-01-26";
+  const card = document.getElementById("card");
+  const waiting = new Map();
+  let nextId = 0;
+  let canMessage = false;
+
+  const send = (message) => window.parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
+  const notify = (method, params = {}) => send({ method, params });
+  const request = (method, params) =>
+    new Promise((resolve, reject) => {
+      const id = ++nextId;
+      waiting.set(id, { resolve, reject });
+      send({ id, method, params });
+    });
+
+  function el(tag, props = {}, ...children) {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children);
+    return node;
+  }
+
+  function applyContext(context = {}) {
+    if (context.theme) document.documentElement.style.colorScheme = context.theme;
+    for (const [name, value] of Object.entries(context.styles?.variables ?? {})) {
+      if (name.startsWith("--") && value) document.documentElement.style.setProperty(name, value);
+    }
+  }
+
+  function dimension({ name, score, note }) {
+    const bars = el("span", { className: "bars", role: "img", ariaLabel: `${score} out of 5` });
+    for (let n = 1; n <= 5; n++) bars.append(el("i", { className: n <= score ? "on" : "" }));
+    return el("div", {}, el("dt", { textContent: name }), el("dd", { className: "bars-cell" }, bars), el("dd", { className: "note", textContent: note }));
+  }
+
+  function list(title, items) {
+    return el("section", {}, el("h2", { textContent: title }), el("ul", {}, ...items.map((text) => el("li", { textContent: text }))));
+  }
+
+  function again(interview, dimensions) {
+    const weakest = [...dimensions].sort((a, b) => a.score - b.score)[0];
+    if (!canMessage || !weakest) return [];
+    const button = el("button", { type: "button", textContent: `Practise ${weakest.name.toLowerCase()} again` });
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      const text = `Start another practice interview for ${interview.role_title} (${interview.seniority}). I want to work on ${weakest.name.toLowerCase()}.`;
+      const answer = await request("ui/message", { role: "user", content: [{ type: "text", text }] }).catch(() => ({ isError: true }));
+      button.disabled = !answer.isError;
+    });
+    return [button];
+  }
+
+  function render(result = {}) {
+    const { interview, scorecard } = result.structuredContent ?? {};
+    if (!interview || !scorecard) {
+      // Not scored, refused or failed: what the tool said is all there is.
+      const said = (result.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
+      card.replaceChildren(el("p", { className: "summary", textContent: interview ? `${interview.role_title}: not scored yet.` : said }));
+      return;
+    }
+    const overall = el("div", { className: "overall" }, String(scorecard.overall), el("small", { textContent: " / 100" }));
+    card.replaceChildren(
+      el("header", {}, el("div", {}, el("h1", { textContent: interview.role_title }), el("p", { textContent: `Practice interview, ${interview.seniority} level` })), overall),
+      el("p", { className: "summary", textContent: scorecard.summary }),
+      el("dl", {}, ...scorecard.dimensions.map(dimension)),
+      el("div", { className: "lists" }, list("What worked", scorecard.strengths), list("Work on this", scorecard.gaps)),
+      ...again(interview, scorecard.dimensions),
+    );
+  }
+
+  window.addEventListener("message", ({ source, data }) => {
+    if (source !== window.parent || data?.jsonrpc !== "2.0") return;
+    if (data.method === undefined) {
+      const call = waiting.get(data.id);
+      waiting.delete(data.id);
+      if (data.error) call?.reject(new Error(data.error.message));
+      else call?.resolve(data.result ?? {});
+    } else if (data.method === "ui/notifications/tool-result") render(data.params);
+    else if (data.method === "ui/notifications/tool-cancelled") render({ content: [{ type: "text", text: "Cancelled." }] });
+    else if (data.method === "ui/notifications/host-context-changed") applyContext(data.params);
+    else if (data.id !== undefined) {
+      if (data.method === "ping" || data.method === "ui/resource-teardown") send({ id: data.id, result: {} });
+      else send({ id: data.id, error: { code: -32601, message: "Method not found" } });
+    }
+  });
+
+  new ResizeObserver(() => {
+    notify("ui/notifications/size-changed", { height: Math.ceil(document.documentElement.getBoundingClientRect().height) });
+  }).observe(document.documentElement);
+
+  request("ui/initialize", {
+    protocolVersion: PROTOCOL,
+    appInfo: { name: "cadence-scorecard", version: "1" },
+    appCapabilities: { availableDisplayModes: ["inline"] },
+  }).then((host) => {
+    canMessage = Boolean(host.hostCapabilities?.message);
+    applyContext(host.hostContext);
+    notify("ui/notifications/initialized");
+  });
+</script>
+</html>

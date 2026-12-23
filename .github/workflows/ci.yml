@@ -3,6 +3,8 @@ name: CI
 on:
   push: { branches: [main] }
   pull_request: { branches: [main] }
+  # cadence changes too.
+  schedule: [{ cron: '17 5 * * 1' }]
 
 permissions:
   contents: read
@@ -11,32 +13,49 @@ jobs:
   check:
     runs-on: ubuntu-latest
     strategy:
-      # Node 20 reached end of life on 2026-04-30; testing against a runtime
-      # that no longer gets security patches is not coverage. Same matrix as
-      # framebudget and glaze.
       fail-fast: false
       matrix:
         node: [22, 24]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
-
-      # `npm ci` and nothing after it: a lockfile out of step with package.json
-      # is a real failure, not a bookkeeping issue to paper over.
       - run: npm ci
+      - run: npm test
+      - run: npm run check
 
-      # The flag goes BEFORE the files — Node 24 ignores a node option placed
-      # after them. And `pipefail`, because `tee` always succeeds and would
-      # otherwise turn a failing suite into a green step.
-      - name: Tests, with the TAP kept
-        run: |
-          set -o pipefail
-          node --test --test-reporter=tap test/*.test.js | tee /tmp/testes.tap
+  card:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run test:card
 
-      - name: The README still states the right number of tests
-        run: node tools/contagem.js /tmp/testes.tap
-
-      - name: Types (tsc --strict over the JavaScript)
-        run: npm run check
+  # A whole interview, with cadence as it is on main today.
+  cadence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: eimaieros/cadence
+          path: cadence
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: docker compose up --build --wait --wait-timeout 240 api
+        working-directory: cadence
+      - run: npm run e2e

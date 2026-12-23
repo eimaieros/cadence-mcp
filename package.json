@@ -1,6 +1,6 @@
 {
   "name": "cadence-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "An MCP server that lets an AI assistant run a cadence practice interview: start it, ask, answer, score — with human confirmation before anything costly or irreversible.",
   "type": "module",
   "bin": {
@@ -14,8 +14,8 @@
     "start": "node src/server.js",
     "test": "node --test test/*.test.js",
     "check": "tsc -p jsconfig.json",
-    "contagem": "node tools/contagem.js",
-    "e2e": "node tools/e2e.mjs"
+    "e2e": "node tools/e2e.mjs",
+    "test:card": "node --test test/browser/*.test.js"
   },
   "engines": {
     "node": ">=22"
@@ -32,8 +32,11 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.6.0",
+    "@modelcontextprotocol/ext-apps": "2.2.0",
     "@types/node": "22.20.8",
-    "typescript": "7.0.2"
+    "esbuild": "0.28.2",
+    "playwright": "1.66.1",
+    "typescript": "7.1.2"
   },
   "keywords": [
     "mcp",

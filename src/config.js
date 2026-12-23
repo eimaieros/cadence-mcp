@@ -1,11 +1,6 @@
 // @ts-check
-/**
- * Configuration, from the environment the MCP client starts us with.
- *
- * Everything is checked here, at startup, so a typo surfaces as one sentence
- * on stderr instead of as the first tool call failing for a reason nobody can
- * see from inside a chat.
- */
+/** Settings, from the environment. A mistake is one sentence on stderr at startup,
+    not a tool call that fails in the middle of a chat. */
 
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -40,8 +35,7 @@ export function loadConfig(env) {
   } catch {
     throw new ConfigError(`CADENCE_API_URL is not a URL: ${raw}`);
   }
-  // The password and the bearer tokens travel on every login and call. Plain
-  // HTTP is accepted only where nothing leaves the machine.
+  // The password travels. Plain http only where it doesn't leave the machine.
   if (url.protocol !== "https:" && !(url.protocol === "http:" && LOCAL_HOSTS.has(url.hostname))) {
     throw new ConfigError(`CADENCE_API_URL must use https (plain http is allowed for localhost only): ${raw}`);
   }

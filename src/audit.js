@@ -1,19 +1,10 @@
 // @ts-check
 /**
- * An append-only record of every tool call, one JSON object per line.
+ * Every tool call, one JSON object per line: who deleted that interview, when,
+ * and was anybody asked? The request ID is the one cadence got as X-Request-ID,
+ * so a call can be followed into its logs.
  *
- * WHY. An assistant calling tools is a second actor on the account. When a
- * session disappears or a scorecard was paid for twice, the question is "who
- * did that, when, and was a person asked?" — and the client's chat history is
- * not a record anyone can rely on. This file is.
- *
- * Each line carries the request ID that was also sent to cadence as
- * X-Request-ID, so one tool call can be followed into the API's own logs.
- *
- * WHAT IS NOT IN IT. Credentials and tokens never reach this module. Answer
- * text is reduced to its length: an interview answer can say anything about
- * the person giving it, and an audit trail needs to show that an answer was
- * submitted, not what it said.
+ * What a person typed is kept as its length. Passwords and tokens never get here.
  */
 
 import { appendFile, mkdir } from "node:fs/promises";
@@ -46,9 +37,8 @@ export class AuditLog {
   }
 
   /**
-   * Record one call. Never throws: a full disk must not turn a successful tool
-   * call into a failed one. It complains on stderr once instead — stdout is
-   * the MCP channel and must carry nothing else.
+   * Never throws: a full disk mustn't turn a call that worked into one that
+   * failed. It says so once on stderr, because stdout is the protocol.
    *
    * @param {AuditEntry} entry
    */
@@ -76,8 +66,7 @@ export class AuditLog {
 }
 
 /**
- * The arguments as they go into the log. Free text a person typed is reduced
- * to its size; everything else is an identifier or a setting and is kept.
+ * The arguments, with the texts as their length.
  *
  * @param {Record<string, unknown>} args
  */
@@ -85,7 +74,7 @@ export function redact(args) {
   /** @type {Record<string, unknown>} */
   const out = {};
   for (const [k, v] of Object.entries(args ?? {})) {
-    if (k === "answer" && typeof v === "string") out.answer_chars = v.length;
+    if ((k === "answer" || k === "job_description") && typeof v === "string") out[`${k}_chars`] = v.length;
     else out[k] = v;
   }
   return out;

@@ -8,6 +8,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { AuditLog } from "../src/audit.js";
 import { CadenceClient } from "../src/client.js";
 import { INSTRUCTIONS, createServer } from "../src/server.js";
+import { SCORECARD_URI } from "../src/tools.js";
 import { ACCOUNT, startFakeCadence } from "./fake-cadence.js";
 
 /** @type {Awaited<ReturnType<typeof startFakeCadence>>} */
@@ -53,7 +54,7 @@ async function connect(o = {}) {
   /** @param {string} name @param {Record<string, unknown>} [args] */
   const call = async (name, args = {}) => {
     const r = /** @type {any} */ (await mcp.callTool({ name, arguments: args }));
-    return { text: r.content.map((/** @type {any} */ c) => c.text).join("\n"), isError: Boolean(r.isError) };
+    return { text: r.content.map((/** @type {any} */ c) => c.text).join("\n"), isError: Boolean(r.isError), data: r.structuredContent };
   };
   return { mcp, call, audit: /** @type {any[]} */ (audit.entries), asked };
 }
@@ -80,7 +81,7 @@ async function connect2026(mode) {
   /** @param {string} name @param {Record<string, unknown>} [args] */
   const call = async (name, args = {}) => {
     const r = /** @type {any} */ (await mcp.callTool({ name, arguments: args }));
-    return { text: r.content.map((/** @type {any} */ c) => c.text).join("\n"), isError: Boolean(r.isError) };
+    return { text: r.content.map((/** @type {any} */ c) => c.text).join("\n"), isError: Boolean(r.isError), data: r.structuredContent };
   };
   return { mcp, call, asked, audit: /** @type {any[]} */ (audit.entries) };
 }
@@ -138,6 +139,47 @@ describe("an interview, end to end", () => {
     const id = started.text.match(/[0-9a-f-]{36}/)?.[0];
     const q = await call("ask_next_question", { session_id: id });
     assert.ok(q.text.startsWith(api.state.question));
+  });
+});
+
+describe("the job ad", () => {
+  const ad = "Requirements\n- Three years with PostgreSQL";
+
+  it("goes to cadence with the interview", async () => {
+    const { call } = await connect();
+    const started = await call("start_interview", { role_title: "Backend Engineer", job_description: ad });
+    const id = started.text.match(/[0-9a-f-]{36}/)?.[0];
+    assert.equal(api.state.sessions.get(id).job_description, ad);
+  });
+
+  it("is not kept in the audit log", async () => {
+    const { call, audit } = await connect();
+    await call("start_interview", { role_title: "Backend Engineer", job_description: ad });
+    assert.equal(audit[0].args.job_description_chars, ad.length);
+    assert.ok(!JSON.stringify(audit).includes("PostgreSQL"));
+  });
+});
+
+describe("the scorecard as a card", () => {
+  it("is announced on the tool, and the page is there to read", async () => {
+    const { mcp } = await connect();
+    const tool = (await mcp.listTools()).tools.find((t) => t.name === "finish_interview");
+    assert.deepEqual(tool?._meta?.ui, { resourceUri: SCORECARD_URI });
+    const page = /** @type {any} */ ((await mcp.readResource({ uri: SCORECARD_URI })).contents[0]);
+    assert.equal(page.mimeType, "text/html;profile=mcp-app");
+    assert.doesNotMatch(page.text, /https?:/, "it must not need the network");
+  });
+
+  it("gets its data next to the text, and only when there is a scorecard", async () => {
+    const yes = await connect();
+    const scored = await yes.call("finish_interview", { session_id: await interviewWithOneAnswer(yes.call) });
+    assert.match(scored.text, /72\/100/);
+    assert.equal(scored.data.interview.role_title, "Backend Engineer");
+    assert.equal(scored.data.scorecard.overall, 72);
+
+    const no = await connect({ elicitation: "decline" });
+    const refused = await no.call("finish_interview", { session_id: await interviewWithOneAnswer(no.call) });
+    assert.equal(refused.data, undefined);
   });
 });
 

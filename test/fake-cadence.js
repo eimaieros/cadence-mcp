@@ -1,14 +1,6 @@
-// A stand-in for the cadence API, on a real socket.
-//
-// It implements the part of the contract this server uses, with the details
-// that matter to a client: the status codes cadence sends, the shape of its
-// error bodies, refresh-token rotation (a refresh token works exactly once),
-// the X-Request-ID echo, Retry-After on 429, and an SSE stream that can be
-// told to misbehave in the ways real ones do.
-//
-// The shapes follow cadence's backend/app/schemas.py and routers/; where the
-// two could drift, the tests in client.test.js pin the behaviour this client
-// depends on.
+// A stand-in for the cadence API, on a real socket: its status codes, its error
+// bodies, refresh tokens that work once, and a stream that can be told to
+// misbehave. tools/e2e.mjs does the same against the real one.
 
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -112,6 +104,7 @@ export async function startFakeCadence() {
         role_title: body.role_title.trim(),
         seniority: body.seniority ?? "mid",
         focus_areas: body.focus_areas ?? [],
+        job_description: body.job_description ?? null,
         status: "active",
         cost_usd: 0,
         created_at: new Date().toISOString(),
@@ -120,7 +113,7 @@ export async function startFakeCadence() {
         scorecard: null,
       };
       state.sessions.set(s.id, s);
-      const { turns, scorecard, ...summary } = s;
+      const { turns, scorecard, job_description, ...summary } = s;
       return send(201, summary);
     }
     if (path === "/sessions" && req.method === "GET") {
@@ -164,15 +157,24 @@ export async function startFakeCadence() {
       s.scorecard = {
         overall: 72,
         summary: "Clear structure; thin on measurement.",
-        dimensions: [{ name: "Communication", score: 4, note: "Concrete and ordered." }],
+        dimensions: [
+          { name: "Technical depth", score: 4, note: "Started from how it failed." },
+          { name: "Structure", score: 4, note: "A beginning and an end, without rambling." },
+          { name: "Specificity", score: 2, note: "Scale arrived without numbers." },
+          { name: "Trade-off reasoning", score: 3, note: "Named alternatives, not what they cost." },
+          { name: "Communication", score: 4, note: "Concrete and ordered." },
+        ],
         strengths: ["Owned the incident"],
         gaps: ["No numbers on impact"],
         created_at: new Date().toISOString(),
       };
       return send(200, s.scorecard);
     }
-    if (action === "/stream" && req.method === "GET") {
+    if (action === "/stream" && req.method === "POST") {
       if (s.status !== "active") return send(409, { detail: "This session is already closed" });
+      if (s.turns.at(-1)?.speaker === "interviewer") {
+        return send(409, { detail: "The last question is still waiting for your answer." });
+      }
       return stream(res, rid, s, state);
     }
     return send(405, { detail: "Method Not Allowed" });
@@ -194,8 +196,7 @@ export async function startFakeCadence() {
 }
 
 /**
- * The interviewer's question as cadence streams it: `start`, a `token` per
- * word, then `done` with the stored text and the call's cost.
+ * `start`, a `token` per word, and `done` with the text as it was stored.
  *
  * @param {import("node:http").ServerResponse} res
  * @param {string} rid
@@ -232,9 +233,8 @@ async function stream(res, rid, s, state) {
 }
 
 /**
- * What cadence's interviewer looks up before writing a question, in the shape
- * of its tool-call audit rows (schemas.ToolCallOut): a coverage check every
- * time, and — when a scenario asks — a flagged follow-up or a failed call.
+ * What the interviewer looks up: coverage every time, and a flagged follow-up or
+ * a call that fails if the scenario wants one.
  *
  * @param {any} state
  * @param {any} s

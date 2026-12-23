@@ -1,24 +1,13 @@
 // @ts-check
 /**
- * A small HTTP client for the cadence API.
+ * The cadence API, for the tools.
  *
- * It does three things the tools should not have to think about:
+ * It signs in with the configured account and keeps the tokens in memory. A
+ * refresh token works once, so when several calls get a 401 together they all
+ * wait for the same refresh: a second one would use a token that is spent.
  *
- * 1. Authentication. Logs in with the configured account, keeps the token pair
- *    in memory only, and recovers from an expired access token by rotating the
- *    refresh token. cadence rotates on every refresh and the old refresh token
- *    stops working the moment it is used, so two concurrent refreshes would
- *    leave one of them holding a dead token. Refreshes are therefore
- *    single-flight: everyone who hits a 401 at the same time waits for the
- *    same rotation.
- *
- * 2. Errors. Every non-2xx becomes a CadenceError that keeps what a person
- *    needs to act on it — the status, the API's own `detail` text, the
- *    request ID to find it in the server logs, and Retry-After on a 429.
- *
- * 3. Streaming. The next interview question arrives as server-sent events,
- *    token by token. A tool call returns one result, so the stream is read to
- *    the end here and the question comes back whole.
+ * Whatever isn't a 2xx becomes a CadenceError, with what cadence said, the id to
+ * find it in its logs, and how long to wait if it asked for that.
  */
 
 import { SseParser } from "./sse.js";
@@ -26,7 +15,7 @@ import { SseParser } from "./sse.js";
 /** Endpoints that must never trigger a token refresh on 401. */
 const AUTH_PATHS = new Set(["/auth/login", "/auth/refresh", "/auth/logout", "/auth/register"]);
 
-/** A question longer than this is not a question; stop paying for it. */
+/** Longer than this, it isn't a question any more. */
 const MAX_STREAM_CHARS = 64 * 1024;
 
 export class CadenceError extends Error {
@@ -104,8 +93,8 @@ export class CadenceClient {
   }
 
   /**
-   * Get a working token pair, whatever it takes: rotate the refresh token if we
-   * have one, log in again if that fails. Single-flight — see the file header.
+   * A working pair of tokens: refreshed if that works, a new sign-in if not.
+   * One at a time.
    */
   #renew() {
     if (this.#renewing) return this.#renewing;
@@ -120,8 +109,7 @@ export class CadenceClient {
             this.#store(await res.json());
             return;
           }
-          // A refresh token that cadence refused is spent or revoked. Holding
-          // on to it would make every later call fail the same way.
+          // Refused: it is spent or revoked, and won't work again.
         }
         this.#access = null;
         this.#refresh = null;
@@ -176,11 +164,8 @@ export class CadenceClient {
   }
 
   /**
-   * An authenticated call that survives an expired access token.
-   *
-   * Retrying after a 401 is safe for every method, mutations included: cadence
-   * checks the token in a dependency that runs before the handler, so a 401
-   * means nothing was written.
+   * A call that survives an expired access token. It can be repeated after a 401
+   * whatever it does: cadence checks the token first, so nothing was written.
    *
    * @param {string} method
    * @param {string} path
@@ -192,12 +177,9 @@ export class CadenceClient {
     let res = await this.#send(method, path, o);
 
     if (res.status === 401 && !AUTH_PATHS.has(path)) {
-      // Nobody will read the refused response. Its body still holds the
-      // connection until it is consumed or cancelled, so let it go before
-      // opening another request.
+      // A body that nobody reads keeps its connection.
       await res.body?.cancel().catch(() => {});
-      // Another call may already have rotated the pair while this one was in
-      // flight. Retry with the new token before spending a rotation of our own.
+      // Another call may have refreshed them while this one was on its way.
       if (this.#access === used) await this.#renew();
       res = await this.#send(method, path, o);
     }
@@ -226,7 +208,7 @@ export class CadenceClient {
   }
 
   /**
-   * @param {{ role_title: string, seniority?: string, focus_areas?: string[] }} input
+   * @param {{ role_title: string, seniority?: string, focus_areas?: string[], job_description?: string }} input
    * @param {CallOptions} [o]
    */
   createSession(input, o = {}) {
@@ -244,8 +226,7 @@ export class CadenceClient {
   }
 
   /**
-   * The interviewer's own tool calls for one session, oldest first — the audit
-   * cadence keeps of what its model looked up before each question.
+   * What the interviewer looked up before each question, oldest first.
    *
    * @param {string} id
    * @param {CallOptions} [o]
@@ -273,11 +254,9 @@ export class CadenceClient {
   }
 
   /**
-   * Ask cadence for the next question and wait for all of it.
-   *
-   * The `done` event carries the question exactly as cadence stored it, so
-   * that is what comes back — not the concatenated tokens, which would only
-   * match if nothing was lost on the way.
+   * Ask for the next question and wait for all of it. A tool call has one
+   * result, so the words that arrive on the way are only counted. What comes
+   * back is the text in the `done` event, as cadence stored it.
    *
    * @param {string} id
    * @param {CallOptions} [o]
@@ -285,7 +264,7 @@ export class CadenceClient {
    */
   async streamQuestion(id, o = {}) {
     const signal = AbortSignal.timeout(this.#streamTimeoutMs);
-    const res = await this.#call("GET", `/sessions/${encodeURIComponent(id)}/stream`, {
+    const res = await this.#call("POST", `/sessions/${encodeURIComponent(id)}/stream`, {
       ...o,
       signal,
       accept: "text/event-stream",
@@ -360,11 +339,8 @@ function safeJson(text) {
 }
 
 /**
- * Turn a failed response into a CadenceError a person can act on.
- *
- * FastAPI sends `{"detail": "..."}` for errors the API raises itself and
- * `{"detail": [{loc, msg}, ...]}` for validation failures; both are flattened
- * into one readable sentence.
+ * FastAPI sends `{"detail": "..."}` for the errors cadence raises, and a list of
+ * `{loc, msg}` for input that isn't valid. Either way, one sentence.
  *
  * @param {Response} res
  * @param {string} [fallback]
@@ -380,7 +356,7 @@ async function toError(res, fallback) {
         .join("; ");
     }
   } catch {
-    // Not JSON — a proxy error page, say. The status still says what happened.
+    // Not JSON: an error page from a proxy, say. There is still the status.
   }
   const retry = Number(res.headers.get("retry-after"));
   return new CadenceError(detail || fallback || `cadence answered HTTP ${res.status}`, {
