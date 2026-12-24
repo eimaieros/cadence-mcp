@@ -27,7 +27,7 @@ get the same thing as text.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/scorecard-dark.webp">
-  <img src=".github/scorecard-light.webp" width="560" alt="The scorecard as a card: 68 out of 100, five dimensions with a bar and a sentence each, what worked, what to work on, and a button to practise the weakest one again.">
+  <img src=".github/scorecard-light.webp" width="560" alt="The scorecard as a card: 70 out of 100, five dimensions with a bar and a sentence each, what worked, what to work on, and a button to practise the weakest one again.">
 </picture>
 
 ## Set it up
