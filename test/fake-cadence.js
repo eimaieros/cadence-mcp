@@ -4,6 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { setTimeout } from "node:timers/promises";
 
 export const ACCOUNT = { email: "candidate@example.test", password: "correct horse battery" };
 
@@ -15,6 +16,7 @@ export const ACCOUNT = { email: "candidate@example.test", password: "correct hor
  * @property {string} [streamError]       emit an `error` event instead of finishing
  * @property {boolean} [streamCutOff]     close the stream before the `done` event
  * @property {number} [rateLimitNext]     answer the next N session calls with 429
+ * @property {number} [scoringTakesMs]    how long the model takes over a scorecard
  * @property {string} [followUpTopic]     the interviewer also flags a follow-up with this topic
  * @property {boolean} [toolFails]        the interviewer also makes a rubric call that fails
  */
@@ -147,6 +149,7 @@ export async function startFakeCadence() {
     }
     if (action === "/complete" && req.method === "POST") {
       if (s.status === "completed" && s.scorecard) return send(200, s.scorecard);
+      if (scenario.scoringTakesMs) await setTimeout(scenario.scoringTakesMs);
       if (!s.turns.some((/** @type {any} */ t) => t.speaker === "candidate")) {
         return send(400, { detail: "Answer at least one question before ending the session." });
       }

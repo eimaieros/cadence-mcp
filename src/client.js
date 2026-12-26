@@ -40,8 +40,8 @@ export class CadenceError extends Error {
  * @property {string} email
  * @property {string} password
  * @property {typeof fetch} [fetch]
- * @property {number} [timeoutMs]       per request, default 30 s
- * @property {number} [streamTimeoutMs] for a whole streamed question, default 120 s
+ * @property {number} [timeoutMs]      per request, default 30 s
+ * @property {number} [modelTimeoutMs] when a model is writing, default 120 s
  */
 
 /**
@@ -55,7 +55,7 @@ export class CadenceClient {
   #password;
   #fetch;
   #timeoutMs;
-  #streamTimeoutMs;
+  #modelTimeoutMs;
 
   /** @type {string | null} */
   #access = null;
@@ -71,7 +71,7 @@ export class CadenceClient {
     this.#password = opts.password;
     this.#fetch = opts.fetch ?? globalThis.fetch;
     this.#timeoutMs = opts.timeoutMs ?? 30_000;
-    this.#streamTimeoutMs = opts.streamTimeoutMs ?? 120_000;
+    this.#modelTimeoutMs = opts.modelTimeoutMs ?? 120_000;
   }
 
   // ------------------------------------------------------------------------
@@ -189,7 +189,7 @@ export class CadenceClient {
   /**
    * @param {string} method
    * @param {string} path
-   * @param {{ body?: unknown } & CallOptions} [o]
+   * @param {{ body?: unknown, signal?: AbortSignal } & CallOptions} [o]
    */
   async #json(method, path, o = {}) {
     const res = await this.#call(method, path, o);
@@ -243,9 +243,16 @@ export class CadenceClient {
     });
   }
 
-  /** @param {string} id @param {CallOptions} [o] */
+  /**
+   * Scoring reads the whole interview, and cadence asks up to three times for a
+   * scorecard that fits. Half a minute may not do.
+   *
+   * @param {string} id
+   * @param {CallOptions} [o]
+   */
   completeSession(id, o = {}) {
-    return this.#json("POST", `/sessions/${encodeURIComponent(id)}/complete`, o);
+    const signal = AbortSignal.timeout(this.#modelTimeoutMs);
+    return this.#json("POST", `/sessions/${encodeURIComponent(id)}/complete`, { ...o, signal });
   }
 
   /** @param {string} id @param {CallOptions} [o] */
@@ -263,7 +270,7 @@ export class CadenceClient {
    * @returns {Promise<{ index: number, content: string, cost_usd: number }>}
    */
   async streamQuestion(id, o = {}) {
-    const signal = AbortSignal.timeout(this.#streamTimeoutMs);
+    const signal = AbortSignal.timeout(this.#modelTimeoutMs);
     const res = await this.#call("POST", `/sessions/${encodeURIComponent(id)}/stream`, {
       ...o,
       signal,

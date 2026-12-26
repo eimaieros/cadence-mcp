@@ -135,6 +135,18 @@ describe("errors a person can act on", () => {
   });
 });
 
+describe("scoring", () => {
+  it("gets longer than the other calls", async () => {
+    api.state.scenario.scoringTakesMs = 600;
+    const hurried = new CadenceClient({ baseUrl: api.url, ...ACCOUNT, timeoutMs: 300 });
+    const s = await hurried.createSession({ role_title: "Backend Engineer" });
+    await hurried.streamQuestion(s.id);
+    await hurried.submitAnswer(s.id, "We rolled back, then added a canary.");
+    const card = await hurried.completeSession(s.id);
+    assert.equal(card.dimensions.length, 5);
+  });
+});
+
 describe("the interviewer's tool audit", () => {
   it("reads it from /tool-calls, with the request ID it was given", async () => {
     const s = await newSession();
